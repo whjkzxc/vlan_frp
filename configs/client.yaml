@@ -1,0 +1,11 @@
+# VLAN-FRP 客户端配置文件 (YAML)
+server_addr: "127.0.0.1:7000"  # 服务端地址 host:port
+verify_code: "vlan-frp-2024"   # 接入验证码，须与服务端一致
+client_name: "client-1"        # 客户端名称，集群内需唯一
+tun_name: "vlan0"              # TUN 设备名（Linux；Windows 适配器名；macOS 由内核分配 utunN）
+tun_enabled: true              # 是否启用 TUN 虚拟网卡（Linux/Windows/macOS，需 root/管理员）
+reconnect_interval: 5s         # 断线重连间隔
+heartbeat_interval: 10s        # 心跳间隔，必须小于服务端 heartbeat_timeout
+data_encrypt: true             # 数据面 AES-256-GCM 加密（密钥由 verify_code 派生，各端须一致）
+# log_file: ""                 # 日志文件路径，留空输出到 stderr
+# max_reconnect_times: 0       # 最大重连次数，0 表示不限制

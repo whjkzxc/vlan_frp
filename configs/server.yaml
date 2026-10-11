@@ -1,0 +1,12 @@
+# VLAN-FRP 服务端配置文件 (YAML)
+listen: ":7000"                # TCP 监听地址（控制通道 + 数据中继）
+udp_listen: ":7001"            # UDP 监听地址（数据/心跳）
+subnet: "10.0.0.0/24"          # 虚拟 IP 子网
+verify_code: "vlan-frp-2024"   # 客户端接入验证码
+heartbeat_interval: 10s        # 心跳检查周期
+heartbeat_timeout: 30s         # 心跳超时，必须大于 heartbeat_interval
+dashboard_addr: ":7500"        # Dashboard 监听地址，留空则不启动
+dashboard_user: "admin"        # Dashboard 用户名
+dashboard_pass: "admin"        # Dashboard 密码，生产环境务必修改
+log_file: ""                        # 日志文件路径，留空输出到 stdout
+reservations_file: "reservations.json"  # 名称→IP 固定分配持久化文件(JSON)
