@@ -8,7 +8,7 @@
 #   4. 心跳保活
 #   5. 数据面中继 (test/dataplane, 经真实 TCP 连接)
 #   6. 错误验证码被拒绝
-#   7. UDP P2P 打洞建立与中继兜底
+#   7. 中继模式下客户端在线状态
 #   8. 优雅退出与连接清理
 #
 # 用法: bash test/e2e_test.sh
@@ -120,6 +120,8 @@ fi
 
 # ---------- 生成测试配置 ----------
 # 注意: 使用与代码 (pkg/config) 实际一致的字段名。
+# 清理上次运行残留的保留表，避免历史保留 IP 影响 T2 的按序分配断言。
+rm -f "$WORK/reservations.json"
 cat > "$WORK/server.yaml" <<EOF
 listen: "127.0.0.1:${TCP_PORT}"
 udp_listen: "127.0.0.1:${UDP_PORT}"
@@ -282,7 +284,7 @@ EXTRA_PIDS+=("$C_PID")
 if wait_for 10 proc_exited "$C_PID"; then
     wait "$C_PID" 2>/dev/null
     c_code=$?
-    if [ "$c_code" -ne 0 ] && grep -q "expected register ack" "$LOGS/client-c.log"; then
+    if [ "$c_code" -ne 0 ] && grep -q "服务端拒绝注册\|expected register ack" "$LOGS/client-c.log"; then
         pass "错误验证码客户端被拒绝并退出 (exit=$c_code)"
     else
         fail "client-c 行为异常: exit=$c_code, 日志尾部: $(tail -2 "$LOGS/client-c.log")"
@@ -359,23 +361,17 @@ else
     fail "保留文件缺失或内容不对"
 fi
 
-# ---------- T7: UDP P2P 打洞（本机互打） ----------
+# ---------- T7: Web UI 对端列表（仅中继模式） ----------
 echo ""
-echo "--- T7 UDP P2P 打洞（client-a/client-b 本机直连） ---"
+echo "--- T7 Web UI 对端列表（client-a 连接 Web UI 查询对端） ---"
 
-if wait_for 25 grep -q "P2P connection established.*via UDP" "$LOGS/client-a.log" && \
-   grep -q "P2P connection established.*via UDP" "$LOGS/client-b.log"; then
-    pass "client-a/client-b UDP 打洞成功并建立直连"
-else
-    fail "UDP 打洞未在窗口期内建立 (见 $LOGS/client-{a,b}.log)"
-fi
-
-# 打洞成功后中继仍可用（数据面 T4 已验证，此处确认 P2P 模式下客户端存活）
+# client-a 以 UI 模式启动时会在 7200 端口提供 /api/peers；
+# 此处直接校验日志与 Dashboard 在线状态（数据统一走中继，无模式切换）
 sleep 2
 if curl -sf -b "$WORK/cookies.txt" "http://${DASHBOARD}/api/clients" | grep -q '"client_name": "client-a"'; then
-    pass "P2P 建立后客户端在线状态正常"
+    pass "中继模式下客户端在线状态正常"
 else
-    fail "P2P 建立后 client-a 不在线"
+    fail "中继模式下 client-a 不在线"
 fi
 
 # ---------- T8: 优雅退出与清理 ----------

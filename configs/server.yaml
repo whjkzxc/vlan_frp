@@ -9,4 +9,6 @@ dashboard_addr: ":7500"        # Dashboard 监听地址，留空则不启动
 dashboard_user: "admin"        # Dashboard 用户名
 dashboard_pass: "admin"        # Dashboard 密码，生产环境务必修改
 log_file: ""                        # 日志文件路径，留空输出到 stdout
+# log_rotate_mb: 5                  # 日志轮转阈值（MB），默认 5
+# log_rotate_keep: 3                # 历史日志保留份数，默认 3
 reservations_file: "reservations.json"  # 名称→IP 固定分配持久化文件(JSON)

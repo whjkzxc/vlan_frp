@@ -6,7 +6,7 @@ set -e
 
 OS=${1:-linux}
 ARCH=${2:-amd64}
-VERSION="1.3.1"
+VERSION="1.5.0"
 BUILD_DIR="./bin"
 OUTPUT_DIR="./release/vlan-frp-${VERSION}-${OS}-${ARCH}"
 

@@ -7,5 +7,8 @@ tun_enabled: true              # 是否启用 TUN 虚拟网卡（Linux/Windows/m
 reconnect_interval: 5s         # 断线重连间隔
 heartbeat_interval: 10s        # 心跳间隔，必须小于服务端 heartbeat_timeout
 data_encrypt: true             # 数据面 AES-256-GCM 加密（密钥由 verify_code 派生，各端须一致）
-# log_file: ""                 # 日志文件路径，留空输出到 stderr
-# max_reconnect_times: 0       # 最大重连次数，0 表示不限制
+# ui_addr: "127.0.0.1:7200"   # Web UI 监听地址（留空不启动；等价于命令行 -ui 参数）
+log_file: ""                   # 日志文件路径，留空输出到 stderr
+# log_rotate_mb: 5            # 日志轮转阈值（MB），默认 5
+# log_rotate_keep: 3          # 历史日志保留份数，默认 3
+# max_reconnect_times: 0      # 最大重连次数，0 表示不限制

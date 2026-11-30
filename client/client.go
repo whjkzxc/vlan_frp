@@ -17,7 +17,6 @@ type Client struct {
 	config     *config.ClientConfig
 	connector  *Connector
 	tunDevice  *TUNDevice
-	p2pManager *P2PManager
 	dataCrypto *DataCrypto
 	clientList []proto.ClientInfo
 	logger     *log.Logger
@@ -45,10 +44,6 @@ func NewClient(cfg *config.ClientConfig) (*Client, error) {
 		logger:     log.New(log.Writer(), "[client] ", log.LstdFlags|log.Lshortfile),
 		stopChan:   make(chan struct{}),
 	}
-
-	// 初始化P2P管理器
-	client.p2pManager = NewP2PManager(client)
-	client.p2pManager.SetLogger(client.logger)
 
 	return client, nil
 }
@@ -131,7 +126,7 @@ func (c *Client) Start() error {
 	// 7. 启动数据转发
 	if c.tunDevice != nil {
 		go c.forwardTUNToServer()
-		// 接收路径：消费 writeChan，将服务端/P2P 数据写入 TUN 设备
+		// 接收路径：消费 writeChan，将服务端数据写入 TUN 设备
 		c.tunDevice.WriteLoop()
 		c.logger.Println("data forwarding started")
 	}
@@ -141,13 +136,6 @@ func (c *Client) Start() error {
 	}
 
 	c.logger.Println("client started successfully")
-
-	// 8. 启动P2P管理器（每分钟检测P2P连通性）
-	if err := c.p2pManager.Start(); err != nil {
-		c.logger.Printf("warning: failed to start P2P manager: %v", err)
-	} else {
-		c.logger.Println("P2P manager started (checking connectivity every minute)")
-	}
 
 	return nil
 }
@@ -163,13 +151,6 @@ func (c *Client) Stop() error {
 	case <-c.stopChan:
 	default:
 		close(c.stopChan)
-	}
-
-	// 关闭P2P管理器
-	if c.p2pManager != nil {
-		if err := c.p2pManager.Stop(); err != nil {
-			c.logger.Printf("close P2P manager error: %v", err)
-		}
 	}
 
 	// 关闭TUN设备
@@ -214,13 +195,6 @@ func (c *Client) handleServerMessage(msg proto.Message) {
 
 	case proto.MsgTypeDisconnect:
 		c.handleDisconnect(&msg)
-
-	// P2P相关消息处理
-	case proto.MsgTypeP2PInfo:
-		c.handleP2PInfo(&msg)
-
-	case proto.MsgTypeP2PModeSwitch:
-		c.handleP2PModeSwitch(&msg)
 
 	default:
 		c.logger.Printf("unknown message type: 0x%02x", msg.Type)
@@ -316,38 +290,7 @@ func (c *Client) handleDisconnect(msg *proto.Message) {
 	atomic.StoreInt32(&c.running, 0)
 }
 
-// handleP2PInfo 处理P2P打洞信息
-func (c *Client) handleP2PInfo(msg *proto.Message) {
-	info, ok := msg.Data.(proto.P2PInfoPayload)
-	if !ok {
-		var p2pInfo proto.P2PInfoPayload
-		if err := json.Unmarshal(msg.Payload, &p2pInfo); err != nil {
-			c.logger.Printf("parse P2P info error: %v", err)
-			return
-		}
-		info = p2pInfo
-	}
-
-	c.logger.Printf("received P2P info for peer %s", info.TargetVirtualIP)
-	c.p2pManager.HandleP2PInfo(&info)
-}
-
-// handleP2PModeSwitch 处理P2P模式切换通知
-func (c *Client) handleP2PModeSwitch(msg *proto.Message) {
-	switchMsg, ok := msg.Data.(proto.P2PModeSwitchPayload)
-	if !ok {
-		var p2pSwitch proto.P2PModeSwitchPayload
-		if err := json.Unmarshal(msg.Payload, &p2pSwitch); err != nil {
-			c.logger.Printf("parse P2P mode switch error: %v", err)
-			return
-		}
-		switchMsg = p2pSwitch
-	}
-
-	c.p2pManager.HandleP2PModeSwitch(&switchMsg)
-}
-
-// forwardTUNToServer 将TUN设备数据转发到服务器（支持P2P模式）
+// forwardTUNToServer 将TUN设备数据经服务端中继转发
 func (c *Client) forwardTUNToServer() {
 	if c.tunDevice == nil {
 		return
@@ -386,30 +329,16 @@ func (c *Client) forwardTUNToServer() {
 			}
 		}
 
-		// 根据P2P模式选择发送路径
-		// 加密在发送前统一完成，中继与 P2P 路径密文一致
+		// 加密后统一经服务端中继转发
 		packet = c.dataCrypto.Encrypt(packet)
 		if packet == nil {
 			c.logger.Println("encrypt packet failed, dropped")
 			return
 		}
 
-		if c.p2pManager != nil && c.p2pManager.HasP2PConnection(dstIP) {
-			// 使用P2P直接发送
-			if err := c.p2pManager.SendData(dstIP, packet); err != nil {
-				c.logger.Printf("P2P send failed, falling back to relay: %v", err)
-				// 回退到relay模式
-				msg := proto.NewDataMessage(virtualIP, dstIP, packet, protocol, srcPort, dstPort)
-				if err := c.connector.SendData(msg); err != nil {
-					c.logger.Printf("forward TUN to server error: %v", err)
-				}
-			}
-		} else {
-			// 使用服务器转发
-			msg := proto.NewDataMessage(virtualIP, dstIP, packet, protocol, srcPort, dstPort)
-			if err := c.connector.SendData(msg); err != nil {
-				c.logger.Printf("forward TUN to server error: %v", err)
-			}
+		msg := proto.NewDataMessage(virtualIP, dstIP, packet, protocol, srcPort, dstPort)
+		if err := c.connector.SendData(msg); err != nil {
+			c.logger.Printf("forward TUN to server error: %v", err)
 		}
 	})
 }
@@ -436,11 +365,6 @@ func (c *Client) updateClientList(clients []proto.ClientInfo) {
 	// 列表变化后同步对端 /32 主机路由（macOS 生效，其余平台 no-op）
 	if c.tunDevice != nil && c.tunDevice.IsRunning() {
 		c.tunDevice.SyncPeerRoutes(peerIPs)
-	}
-
-	// 列表更新后立即探测新的可直连对端（限频）
-	if c.p2pManager != nil {
-		go c.p2pManager.OnClientListUpdate()
 	}
 }
 

@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VLAN-FRP 客户端控制台</title>
+<style>
+  :root {
+    --bg: #f2f4f8;
+    --card: #ffffff;
+    --border: #e5e9f0;
+    --text: #1f2937;
+    --muted: #6b7280;
+    --accent: #2563eb;
+    --accent-dark: #1d4ed8;
+    --green: #16a34a;
+    --green-bg: #dcfce7;
+    --red: #dc2626;
+    --red-bg: #fee2e2;
+    --amber: #d97706;
+    --amber-bg: #fef3c7;
+    --gray-bg: #e5e7eb;
+    --blue-bg: #dbeafe;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    min-height: 100vh;
+  }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 20px 16px 48px; }
+
+  /* 顶栏 */
+  .topbar { display: flex; align-items: center; gap: 12px; padding: 8px 0 20px; flex-wrap: wrap; }
+  .logo { width: 36px; height: 36px; border-radius: 9px; background: linear-gradient(135deg, #2563eb, #7c3aed);
+          display: flex; align-items: center; justify-content: center; color: #fff; font-weight: 700; font-size: 15px; }
+  .topbar h1 { font-size: 18px; font-weight: 600; }
+  .topbar .ver { color: var(--muted); font-size: 12px; }
+  .topbar .spacer { flex: 1; }
+  .pill { display: inline-flex; align-items: center; gap: 7px; padding: 5px 14px; border-radius: 999px;
+          font-size: 13px; font-weight: 500; background: var(--gray-bg); color: var(--muted); }
+  .pill .dot { width: 8px; height: 8px; border-radius: 50%; background: #9ca3af; }
+  .pill.green  { background: var(--green-bg); color: var(--green); }  .pill.green .dot  { background: var(--green); }
+  .pill.red    { background: var(--red-bg);   color: var(--red); }    .pill.red .dot    { background: var(--red); }
+  .pill.amber  { background: var(--amber-bg); color: var(--amber); }  .pill.amber .dot  { background: var(--amber); }
+  .pill.amber .dot { animation: blink 1s infinite; }
+  .pill .vip { font-family: var(--mono); font-size: 12px; opacity: .9; }
+  @keyframes blink { 50% { opacity: .25; } }
+
+  /* 卡片 */
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 18px 20px; margin-bottom: 16px;
+          box-shadow: 0 1px 3px rgba(16,24,40,.05); }
+  .card h2 { font-size: 14px; font-weight: 600; margin-bottom: 14px; display: flex; align-items: center; gap: 8px; }
+  .card h2 .count { background: var(--blue-bg); color: var(--accent); border-radius: 999px; font-size: 12px; padding: 0 9px; }
+  .full { grid-column: 1 / -1; }
+
+  /* 表单 */
+  .form-row { display: grid; grid-template-columns: 96px 1fr; gap: 10px 12px; align-items: center; }
+  .form-row label { color: var(--muted); font-size: 13px; }
+  .input { width: 100%; padding: 8px 11px; border: 1px solid var(--border); border-radius: 8px; font-size: 13px;
+           font-family: var(--mono); color: var(--text); background: #fff; outline: none; transition: border .15s; }
+  .input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(37,99,235,.12); }
+  .ip-port { display: grid; grid-template-columns: 1fr 110px; gap: 8px; }
+  .with-eye { position: relative; }
+  .with-eye .input { padding-right: 58px; }
+  .eye-btn { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); border: none; background: none;
+             color: var(--muted); font-size: 12px; cursor: pointer; padding: 4px 6px; border-radius: 6px; }
+  .eye-btn:hover { background: var(--bg); color: var(--text); }
+  .check { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; cursor: pointer; }
+  .check input { accent-color: var(--accent); width: 15px; height: 15px; }
+
+  .btn-row { display: flex; gap: 10px; margin-top: 16px; flex-wrap: wrap; }
+  .btn { padding: 8px 18px; border-radius: 8px; border: 1px solid var(--border); background: #fff; color: var(--text);
+         font-size: 13px; font-weight: 500; cursor: pointer; transition: all .15s; }
+  .btn:hover:not(:disabled) { border-color: #c8cfd9; background: #f8fafc; }
+  .btn:disabled { opacity: .45; cursor: not-allowed; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn.primary:hover:not(:disabled) { background: var(--accent-dark); }
+  .btn.danger { background: #fff; border-color: #fca5a5; color: var(--red); }
+  .btn.danger:hover:not(:disabled) { background: var(--red-bg); border-color: var(--red); }
+  .form-msg { margin-top: 10px; font-size: 12px; min-height: 18px; color: var(--muted); }
+  .form-msg.ok { color: var(--green); }
+  .form-msg.err { color: var(--red); }
+
+  /* 状态表格 */
+  .kv { width: 100%; border-collapse: collapse; }
+  .kv td { padding: 6px 0; font-size: 13px; vertical-align: top; }
+  .kv td:first-child { color: var(--muted); width: 96px; white-space: nowrap; padding-right: 12px; }
+  .kv td:last-child { font-family: var(--mono); font-size: 12.5px; word-break: break-all; }
+  .kv .err-text { color: var(--red); }
+
+  /* 主机表 */
+  table.hosts { width: 100%; border-collapse: collapse; }
+  table.hosts th { text-align: left; font-size: 12px; font-weight: 500; color: var(--muted); padding: 8px 10px;
+                   border-bottom: 1px solid var(--border); white-space: nowrap; }
+  table.hosts td { padding: 10px; font-size: 13px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+  table.hosts tr:last-child td { border-bottom: none; }
+  table.hosts .mono { font-family: var(--mono); font-size: 12.5px; }
+  .badge { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 12px;
+           font-weight: 500; white-space: nowrap; }
+  .badge .dot { width: 7px; height: 7px; border-radius: 50%; }
+  .badge.relay  { background: var(--blue-bg);  color: #1d4ed8; }       .badge.relay .dot { background: #3b82f6; }
+  .sub-addr { display: block; font-size: 11px; color: var(--muted); font-family: var(--mono); margin-top: 3px; }
+  .empty { color: var(--muted); font-size: 13px; padding: 26px 0; text-align: center; }
+
+  /* 日志 */
+  .log-head { display: flex; align-items: center; }
+  .log-head .spacer { flex: 1; }
+  .log-head label { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); cursor: pointer; font-weight: 400; }
+  .log-head input { accent-color: var(--accent); }
+  .link-btn { border: none; background: none; color: var(--muted); font-size: 12px; cursor: pointer; padding: 2px 6px; border-radius: 6px; }
+  .link-btn:hover { background: var(--bg); color: var(--text); }
+  .log-box { background: #0f172a; color: #cbd5e1; border-radius: 10px; padding: 12px 14px; height: 260px; overflow-y: auto;
+             font-family: var(--mono); font-size: 12px; line-height: 1.75; }
+  .log-box .ln { white-space: pre-wrap; word-break: break-all; }
+  .log-box .ln.warn { color: #fbbf24; }
+  .log-box .ln.error { color: #f87171; }
+  .log-hint { color: #475569; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="topbar">
+    <div class="logo">VL</div>
+    <div>
+      <h1>VLAN-FRP 客户端控制台</h1>
+      <span class="ver" id="version">vlan-frpc</span>
+    </div>
+    <div class="spacer"></div>
+    <div class="pill" id="state-pill"><span class="dot"></span><span id="state-text">加载中…</span><span class="vip" id="state-vip"></span></div>
+  </div>
+
+  <div class="grid">
+    <!-- 服务端配置 -->
+    <div class="card">
+      <h2>服务端配置</h2>
+      <div class="form-row">
+        <label for="f-ip">服务端 IP</label>
+        <div class="ip-port">
+          <input class="input" id="f-ip" placeholder="IP 或域名" autocomplete="off" spellcheck="false">
+          <input class="input" id="f-port" type="number" min="1" max="65535" placeholder="端口">
+        </div>
+        <label for="f-code">校验码</label>
+        <div class="with-eye">
+          <input class="input" id="f-code" type="password" placeholder="须与服务端 verify_code 一致" autocomplete="off">
+          <button class="eye-btn" id="eye-btn" type="button">显示</button>
+        </div>
+        <label for="f-name">客户端名称</label>
+        <input class="input" id="f-name" placeholder="集群内唯一，如 office-pc" autocomplete="off" spellcheck="false">
+        <label></label>
+        <label class="check"><input type="checkbox" id="f-tun">启用 TUN 虚拟网卡（需 root / 管理员权限）</label>
+      </div>
+      <div class="btn-row">
+        <button class="btn" id="btn-save">保存配置</button>
+        <button class="btn primary" id="btn-connect">连 接</button>
+        <button class="btn danger" id="btn-disconnect">断 开</button>
+      </div>
+      <div class="form-msg" id="form-msg"></div>
+    </div>
+
+    <!-- 运行状态 -->
+    <div class="card">
+      <h2>运行状态</h2>
+      <table class="kv">
+        <tr><td>连接状态</td><td id="st-state">—</td></tr>
+        <tr><td>虚拟 IP</td><td id="st-vip">—</td></tr>
+        <tr><td>客户端 ID</td><td id="st-cid">—</td></tr>
+        <tr><td>TUN 网卡</td><td id="st-tun">—</td></tr>
+        <tr><td>数据加密</td><td id="st-enc">—</td></tr>
+        <tr><td>运行时长</td><td id="st-uptime">—</td></tr>
+        <tr><td>接入时间</td><td id="st-since">—</td></tr>
+        <tr><td>配置文件</td><td id="st-cfg">—</td></tr>
+        <tr><td>最近错误</td><td id="st-err" class="err-text">—</td></tr>
+      </table>
+    </div>
+
+    <!-- 局域网主机 -->
+    <div class="card full">
+      <h2>局域网在线主机 <span class="count" id="peer-count">0</span></h2>
+      <div id="peer-table"></div>
+    </div>
+
+    <!-- 日志 -->
+    <div class="card full">
+      <h2 class="log-head">运行日志
+        <span class="spacer"></span>
+        <label><input type="checkbox" id="log-pause">暂停滚动</label>
+        <button class="link-btn" id="log-clear" type="button">清空</button>
+      </h2>
+      <div class="log-box" id="log-box"><span class="ln log-hint">等待日志…</span></div>
+    </div>
+  </div>
+</div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+
+let formDirty = false;      // 用户是否修改过表单（避免轮询覆盖输入）
+let formInitialized = false;
+let logCursor = -1;         // 日志增量游标
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, c => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  }[c]));
+}
+
+async function api(path, opts) {
+  const res = await fetch(path, opts);
+  let data = {};
+  try { data = await res.json(); } catch (_) {}
+  return { status: res.status, data };
+}
+
+function setMsg(text, cls) {
+  const el = $("form-msg");
+  el.textContent = text || "";
+  el.className = "form-msg" + (cls ? " " + cls : "");
+}
+
+function markDirty() { formDirty = true; }
+["f-ip", "f-port", "f-code", "f-name"].forEach(id => $(id).addEventListener("input", markDirty));
+$("f-tun").addEventListener("change", markDirty);
+
+$("eye-btn").addEventListener("click", () => {
+  const inp = $("f-code");
+  const show = inp.type === "password";
+  inp.type = show ? "text" : "password";
+  $("eye-btn").textContent = show ? "隐藏" : "显示";
+});
+
+function fillForm(st) {
+  if (formInitialized && formDirty) return;
+  $("f-ip").value = st.server_ip || "";
+  $("f-port").value = st.server_port || "";
+  $("f-code").value = st.verify_code || "";
+  $("f-name").value = st.client_name || "";
+  $("f-tun").checked = !!st.tun_enabled;
+  formInitialized = true;
+  formDirty = false;
+}
+
+function stateLabel(st) {
+  switch (st.state) {
+    case "connected":
+      return st.link_up
+        ? { text: "已连接", cls: "green" }
+        : { text: "重连中…", cls: "amber" };
+    case "connecting": return { text: "连接中…", cls: "amber" };
+    case "error":      return { text: "连接失败", cls: "red" };
+    default:           return { text: "已断开", cls: "" };
+  }
+}
+
+function fmtUptime(sec) {
+  if (sec < 60) return sec + " 秒";
+  if (sec < 3600) return Math.floor(sec / 60) + " 分 " + (sec % 60) + " 秒";
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60);
+  return h + " 时 " + m + " 分";
+}
+
+function renderStatus(st) {
+  fillForm(st);
+  if (st.version) $("version").textContent = "vlan-frpc v" + st.version + " · Web UI";
+
+  const label = stateLabel(st);
+  const pill = $("state-pill");
+  pill.className = "pill " + label.cls;
+  $("state-text").textContent = label.text;
+  $("state-vip").textContent = st.virtual_ip ? " " + st.virtual_ip : "";
+
+  $("st-state").textContent = label.text;
+  $("st-vip").textContent = st.virtual_ip || "—";
+  $("st-cid").textContent = st.client_id || "—";
+  $("st-tun").textContent = st.tun_running
+    ? "运行中 (" + (st.tun_name || "?") + ")"
+    : (st.tun_enabled ? "未运行（无权限或创建失败，已降级）" : "未启用");
+  $("st-enc").textContent = st.data_encrypt ? "AES-256-GCM" : "关闭（明文）";
+  $("st-uptime").textContent = st.uptime_sec > 0 ? fmtUptime(st.uptime_sec) : "—";
+  $("st-since").textContent = st.connected_at ? new Date(st.connected_at).toLocaleString() : "—";
+  $("st-cfg").textContent = st.config_file || "未持久化（仅本次运行有效）";
+  $("st-err").textContent = st.last_error || "—";
+
+  const busy = st.state === "connecting" || st.state === "connected";
+  $("btn-connect").disabled = busy;
+  $("btn-disconnect").disabled = !busy;
+}
+
+function renderPeers(data) {
+  const box = $("peer-table");
+  const peers = data.peers || [];
+  $("peer-count").textContent = peers.length;
+
+  if (!peers.length) {
+    box.innerHTML = '<div class="empty">暂无其他在线主机（未连接，或虚拟局域网中只有本机）</div>';
+    return;
+  }
+
+  let html = '<table class="hosts"><thead><tr>' +
+    "<th>主机名称</th><th>虚拟 IP</th><th>真实地址</th><th>连接方式</th><th>接入时间</th></tr></thead><tbody>";
+  for (const p of peers) {
+    let mode = '<span class="badge relay"><span class="dot"></span>中继转发</span>' +
+               '<span class="sub-addr">经服务端 ' + esc(serverAddrForRelay()) + "</span>";
+    const since = p.connected_at ? new Date(p.connected_at * 1000).toLocaleString() : "—";
+    html += "<tr><td>" + esc(p.client_name) + "</td>" +
+      '<td class="mono">' + esc(p.virtual_ip) + "</td>" +
+      '<td class="mono">' + esc(p.real_addr || "—") + "</td>" +
+      "<td>" + mode + "</td>" +
+      '<td class="mono">' + since + "</td></tr>";
+  }
+  box.innerHTML = html + "</tbody></table>";
+}
+
+let lastServerAddr = "";
+function serverAddrForRelay() { return lastServerAddr || "服务端"; }
+
+function logLineClass(text) {
+  const t = text.toLowerCase();
+  if (t.includes("[error]") || t.includes("error") || t.includes("failed")) return "error";
+  if (t.includes("[warn]") || t.includes("warning")) return "warn";
+  return "";
+}
+
+async function loadLogs() {
+  const { data } = await api("/api/logs?after=" + logCursor);
+  if (!data.ok) return;
+  if (data.base > logCursor + 1) {
+    // 缓冲被截断，重置视图
+    $("log-box").innerHTML = "";
+  }
+  logCursor = data.next;
+  const lines = data.lines || [];
+  if (!lines.length) return;
+
+  const box = $("log-box");
+  if (box.querySelector(".log-hint")) box.innerHTML = "";
+  const pinned = !$("log-pause").checked &&
+    (box.scrollHeight - box.scrollTop - box.clientHeight < 40);
+  for (const ln of lines) {
+    const div = document.createElement("div");
+    div.className = "ln " + logLineClass(ln);
+    div.textContent = ln;
+    box.appendChild(div);
+  }
+  while (box.childElementCount > 500) box.removeChild(box.firstChild);
+  if (pinned) box.scrollTop = box.scrollHeight;
+}
+
+async function refresh() {
+  try {
+    const [st, peers] = await Promise.all([api("/api/status"), api("/api/peers")]);
+    if (st.data.ok) { lastServerAddr = st.data.server_addr || ""; renderStatus(st.data); }
+    if (peers.data.ok) renderPeers(peers.data);
+    await loadLogs();
+  } catch (_) { /* 网络抖动，下轮重试 */ }
+}
+
+$("btn-save").addEventListener("click", async () => {
+  const ip = $("f-ip").value.trim();
+  const port = parseInt($("f-port").value, 10);
+  const code = $("f-code").value;
+  const name = $("f-name").value.trim();
+  if (!ip) { setMsg("请填写服务端 IP 或域名", "err"); return; }
+  if (!port || port < 1 || port > 65535) { setMsg("端口必须在 1-65535 之间", "err"); return; }
+  if (!name) { setMsg("请填写客户端名称", "err"); return; }
+
+  const { status, data } = await api("/api/config", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ server_ip: ip, server_port: port, verify_code: code, client_name: name, tun_enabled: $("f-tun").checked })
+  });
+  if (status === 200 && data.ok) {
+    formDirty = false;
+    setMsg(data.persisted ? "配置已保存到 " + data.config_file : "已保存（未指定配置文件，仅本次运行有效）", "ok");
+    setTimeout(() => setMsg(""), 4000);
+  } else {
+    setMsg(data.error || "保存失败", "err");
+  }
+});
+
+$("btn-connect").addEventListener("click", async () => {
+  // 表单有改动时先保存再连接，保证连的是用户看到的配置
+  if (formDirty) await $("btn-save").click();
+  setMsg("正在连接 " + $("f-ip").value.trim() + ":" + $("f-port").value + " …");
+  const { status, data } = await api("/api/connect", { method: "POST" });
+  if (status !== 202 && !data.ok) setMsg(data.error || "连接请求失败", "err");
+  refresh();
+});
+
+$("btn-disconnect").addEventListener("click", async () => {
+  setMsg("正在断开…");
+  const { data } = await api("/api/disconnect", { method: "POST" });
+  if (!data.ok) setMsg(data.error || "断开失败", "err");
+  refresh();
+});
+
+$("log-clear").addEventListener("click", () => { $("log-box").innerHTML = ""; });
+
+refresh();
+setInterval(refresh, 1500);
+</script>
+</body>
+</html>

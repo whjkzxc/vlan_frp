@@ -27,6 +27,9 @@ type ClientConfig struct {
 	DataEncrypt       bool          `yaml:"data_encrypt"`
 	LogFile           string        `yaml:"log_file"`
 	LogLevel          string        `yaml:"log_level"`
+	LogRotateMB       int           `yaml:"log_rotate_mb"`   // 日志轮转阈值（MB），<=0 使用默认 5
+	LogRotateKeep     int           `yaml:"log_rotate_keep"` // 历史日志保留份数，<=0 使用默认 3
+	UIAddr            string        `yaml:"ui_addr"`
 }
 
 // DefaultClientConfig 返回默认客户端配置

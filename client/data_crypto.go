@@ -6,7 +6,7 @@ import (
 	vcrypt "github.com/vlan-frp/pkg/crypto"
 )
 
-// DataCrypto 数据面加密器：对经服务端中继或 P2P 直连传输的 IP 包
+// DataCrypto 数据面加密器：对经服务端中继传输的 IP 包
 // 做 AES-256-GCM 端到端加解密。密钥由 verify_code 派生（SHA-256），
 // 各客户端使用相同验证码即可互通；服务端仅按 DstIP 路由，不解密数据。
 type DataCrypto struct {

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"log"
 	"net"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -27,20 +26,6 @@ type ClientConn struct {
 	sendChan      chan proto.Message
 	closed        int32
 	closeOnce     sync.Once
-
-	// P2P related fields
-	P2PSupported  bool            // 是否支持P2P
-	LocalAddrs    []string        // 客户端注册时自报的本机地址列表
-	P2PToken      string          // P2P连接令牌
-	P2PPeers      map[string]bool // 已建立P2P连接的客户端ID
-	P2PPeersMutex sync.RWMutex    // P2P peers锁
-	// UDPPublicAddr 服务端观测到的该客户端P2P UDP端点（来自打洞端点上报）
-	UDPPublicAddr string
-	// UDPLocalPort 客户端自报的P2P UDP本地监听端口（构造同网段直连候选）
-	UDPLocalPort int
-	// P2PPartners 近期P2P配对的对端集合（clientID -> 最近配对时间）。
-	// 端点上报时向全部近期配对对象刷新，避免多对并发探测时单一指针被覆盖。
-	P2PPartners map[string]time.Time
 }
 
 // IsClosed returns whether the client connection is closed.
@@ -137,6 +122,15 @@ func (cm *ClientManager) HandleConnection(conn net.Conn) {
 	// Clear read deadline after successful registration
 	conn.SetReadDeadline(time.Time{})
 
+	// 同名接管：客户端重连（网络抖动、休眠唤醒、NAT 重绑定）时，其残留的
+	// 半开连接最长在 heartbeat_timeout 内仍占用保留 IP。若不在注册时踢掉
+	// 同名旧连接并释放 IP，保留 IP 分配会因“已被占用”回退自动分配，造成
+	// 虚拟 IP 漂移。此处先接管同名连接，确保登记名称总能拿到保留 IP。
+	for _, oldID := range cm.clientIDsByName(reg.ClientName) {
+		cm.logger.Printf("[INFO] Takeover: replacing stale connection %s of client %q", oldID, reg.ClientName)
+		cm.RemoveClient(oldID)
+	}
+
 	// Generate unique client ID
 	clientID := fmt.Sprintf("%s-%d", reg.ClientName, time.Now().UnixNano())
 
@@ -190,10 +184,6 @@ func (cm *ClientManager) HandleConnection(conn net.Conn) {
 		ConnectedAt:   time.Now(),
 		LastHeartbeat: time.Now(),
 		sendChan:      make(chan proto.Message, 256),
-		P2PSupported:  true, // 默认支持P2P
-		P2PPeers:      make(map[string]bool),
-		P2PPartners:   make(map[string]time.Time),
-		LocalAddrs:    reg.LocalAddrs, // 客户端自报地址（同网段直连探测用）
 	}
 
 	// Register client
@@ -207,12 +197,11 @@ func (cm *ClientManager) HandleConnection(conn net.Conn) {
 	// Build client list for response
 	clientList := cm.buildClientList()
 
-	// Send registration acknowledgement（附带服务端UDP端口，供P2P端点上报）
+	// Send registration acknowledgement
 	ackData := proto.RegisterAckPayload{
-		ClientID:      clientID,
-		VirtualIP:     virtualIP,
-		ClientList:    clientList,
-		ServerUDPPort: udpPortOf(cm.config.UDPListen),
+		ClientID:   clientID,
+		VirtualIP:  virtualIP,
+		ClientList: clientList,
 	}
 	ackMsg := proto.Message{Type: proto.MsgTypeRegisterAck, ClientID: clientID, Data: ackData}
 	data, err := ackMsg.Encode()
@@ -268,30 +257,6 @@ func (cm *ClientManager) readLoop(c *ClientConn) {
 		case proto.MsgTypeDisconnect:
 			cm.logger.Printf("[INFO] Client %s sent disconnect", c.ClientID)
 			return
-
-		case proto.MsgTypeP2PRequest:
-			// 处理P2P打洞请求
-			if p2pReq, ok := msg.Data.(proto.P2PRequestPayload); ok {
-				cm.handleP2PRequest(c, &p2pReq)
-			}
-
-		case proto.MsgTypeP2PConnect:
-			// 处理P2P连接确认
-			if p2pConn, ok := msg.Data.(proto.P2PConnectPayload); ok {
-				cm.handleP2PConnect(c, &p2pConn)
-			}
-
-		case proto.MsgTypeP2PPunchReg:
-			// P2P UDP端点上报（经TCP控制通道，规避服务端UDP端口未开放场景）
-			if reg, ok := msg.Data.(proto.P2PPunchRegPayload); ok {
-				if reg.ClientID != c.ClientID {
-					continue
-				}
-				host, _, err := net.SplitHostPort(c.RealAddr)
-				if err == nil && reg.LocalPort > 0 {
-					cm.HandleP2PPunchRegTCP(c.ClientID, net.JoinHostPort(host, strconv.Itoa(reg.LocalPort)), reg.LocalPort)
-				}
-			}
 		}
 	}
 }
@@ -369,19 +334,26 @@ func (cm *ClientManager) GetClient(clientID string) (*ClientConn, bool) {
 	return c, ok
 }
 
-// KickByName kicks all connections of a client name (used by Dashboard to
-// force re-registration, e.g. after changing a name's IP reservation).
-// Returns the kicked client IDs. Clients reconnect automatically and pick
-// up their (possibly new) reserved IP.
-func (cm *ClientManager) KickByName(name string) []string {
+// clientIDsByName returns the IDs of all connections registered with the given name.
+func (cm *ClientManager) clientIDsByName(name string) []string {
 	cm.mutex.RLock()
+	defer cm.mutex.RUnlock()
+
 	var ids []string
 	for id, c := range cm.clients {
 		if c.ClientName == name {
 			ids = append(ids, id)
 		}
 	}
-	cm.mutex.RUnlock()
+	return ids
+}
+
+// KickByName kicks all connections of a client name (used by Dashboard to
+// force re-registration, e.g. after changing a name's IP reservation).
+// Returns the kicked client IDs. Clients reconnect automatically and pick
+// up their (possibly new) reserved IP.
+func (cm *ClientManager) KickByName(name string) []string {
+	ids := cm.clientIDsByName(name)
 
 	for _, id := range ids {
 		cm.RemoveClient(id)
@@ -485,214 +457,4 @@ func (cm *ClientManager) buildClientList() []proto.ClientInfo {
 		})
 	}
 	return list
-}
-
-// handleP2PRequest handles P2P hole punching request from a client.
-func (cm *ClientManager) handleP2PRequest(c *ClientConn, req *proto.P2PRequestPayload) {
-	cm.mutex.RLock()
-	targetClient, ok := cm.clients[req.TargetClientID]
-	cm.mutex.RUnlock()
-
-	if !ok {
-		cm.logger.Printf("[WARN] P2P request: target client %s not found", req.TargetClientID)
-		errMsg := proto.NewErrorMessage(404, "target client not found")
-		c.Send(errMsg)
-		return
-	}
-
-	if !targetClient.P2PSupported {
-		cm.logger.Printf("[WARN] P2P request: target client %s does not support P2P", req.TargetClientID)
-		errMsg := proto.NewErrorMessage(400, "target client does not support P2P")
-		c.Send(errMsg)
-		return
-	}
-
-	// 生成P2P连接令牌
-	token, err := crypto.GenerateToken()
-	if err != nil {
-		cm.logger.Printf("[ERROR] Failed to generate P2P token: %v", err)
-		return
-	}
-
-	// 记录配对关系（集合），端点上报时向全部近期配对对象刷新
-	cm.mutex.Lock()
-	c.P2PToken = token
-	targetClient.P2PToken = token
-	if c.P2PPartners == nil {
-		c.P2PPartners = make(map[string]time.Time)
-	}
-	if targetClient.P2PPartners == nil {
-		targetClient.P2PPartners = make(map[string]time.Time)
-	}
-	c.P2PPartners[targetClient.ClientID] = time.Now()
-	targetClient.P2PPartners[c.ClientID] = time.Now()
-	cm.mutex.Unlock()
-
-	// 双向下发打洞信息：LocalAddrs 为对端注册时自报的本机地址，
-	// PeerUDPPublicAddr 为服务端观测到的对端UDP端点（可能为空，待上报后刷新）
-	if err := c.Send(proto.NewP2PInfoMessage(
-		targetClient.ClientID, targetClient.VirtualIP, targetClient.RealAddr,
-		targetClient.LocalAddrs, token, targetClient.UDPPublicAddr, targetClient.UDPLocalPort)); err != nil {
-		cm.logger.Printf("[ERROR] Failed to send P2P info to client %s: %v", c.ClientID, err)
-		return
-	}
-	if err := targetClient.Send(proto.NewP2PInfoMessage(
-		c.ClientID, c.VirtualIP, c.RealAddr,
-		c.LocalAddrs, token, c.UDPPublicAddr, c.UDPLocalPort)); err != nil {
-		cm.logger.Printf("[ERROR] Failed to send P2P info to client %s: %v", targetClient.ClientID, err)
-		return
-	}
-
-	cm.logger.Printf("[INFO] P2P hole punching info exchanged between %s and %s", c.ClientID, targetClient.ClientID)
-}
-
-// HandleP2PPunchReg 处理客户端经UDP通道上报的P2P端点：
-// 记录该客户端的UDP公网映射，并向其P2P配对双方刷新打洞信息。
-func (cm *ClientManager) HandleP2PPunchReg(clientID string, udpAddr string, localPort int) {
-	cm.handleP2PPunchReg(clientID, udpAddr, localPort, false)
-}
-
-// HandleP2PPunchRegTCP 处理经TCP通道上报的端点（合成的"公网IP×本地端口"），
-// 不覆盖经UDP通道观测到的真实NAT映射。
-func (cm *ClientManager) HandleP2PPunchRegTCP(clientID string, synthesizedAddr string, localPort int) {
-	cm.handleP2PPunchReg(clientID, synthesizedAddr, localPort, true)
-}
-
-func (cm *ClientManager) handleP2PPunchReg(clientID string, udpAddr string, localPort int, synthesized bool) {
-	cm.mutex.Lock()
-	c, ok := cm.clients[clientID]
-	if !ok {
-		cm.mutex.Unlock()
-		return
-	}
-	if synthesized && c.UDPPublicAddr != "" && !isSynthesized(c) {
-		// 已有UDP真实观测，合成端点不覆盖
-		cm.mutex.Unlock()
-		return
-	}
-	c.UDPPublicAddr = udpAddr
-	c.UDPLocalPort = localPort
-	// 取近期配对对象（10分钟内），过期的清理掉
-	var partnerIDs []string
-	now := time.Now()
-	for id, at := range c.P2PPartners {
-		if now.Sub(at) > 10*time.Minute {
-			delete(c.P2PPartners, id)
-			continue
-		}
-		partnerIDs = append(partnerIDs, id)
-	}
-	cm.mutex.Unlock()
-
-	if len(partnerIDs) == 0 {
-		return
-	}
-
-	// 向全部近期配对对象刷新携带最新UDP端点的打洞信息
-	for _, pid := range partnerIDs {
-		cm.mutex.RLock()
-		partner, pok := cm.clients[pid]
-		cm.mutex.RUnlock()
-		if !pok {
-			continue
-		}
-
-		_ = partner.Send(proto.NewP2PInfoMessage(
-			c.ClientID, c.VirtualIP, c.RealAddr,
-			c.LocalAddrs, c.P2PToken, c.UDPPublicAddr, c.UDPLocalPort))
-		_ = c.Send(proto.NewP2PInfoMessage(
-			partner.ClientID, partner.VirtualIP, partner.RealAddr,
-			partner.LocalAddrs, partner.P2PToken, partner.UDPPublicAddr, partner.UDPLocalPort))
-
-		cm.logger.Printf("[INFO] P2P UDP endpoint registered: %s -> %s (partner %s)",
-			clientID, udpAddr, pid)
-	}
-}
-
-// isSynthesized 判断客户端当前端点是否为TCP合成（公网IP×自报端口，非UDP观测）。
-func isSynthesized(c *ClientConn) bool {
-	if c.UDPLocalPort <= 0 || c.UDPPublicAddr == "" {
-		return false
-	}
-	host, port, err := net.SplitHostPort(c.UDPPublicAddr)
-	if err != nil {
-		return false
-	}
-	rhost, _, err := net.SplitHostPort(c.RealAddr)
-	if err != nil {
-		return false
-	}
-	return host == rhost && port == strconv.Itoa(c.UDPLocalPort)
-}
-
-// udpPortOf 从监听地址（如 ":7001" 或 "0.0.0.0:7001"）解析UDP端口号。
-func udpPortOf(listen string) int {
-	_, portStr, err := net.SplitHostPort(listen)
-	if err != nil {
-		return 0
-	}
-	port, err := strconv.Atoi(portStr)
-	if err != nil {
-		return 0
-	}
-	return port
-}
-
-// handleP2PConnect handles P2P connection establishment confirmation.
-func (cm *ClientManager) handleP2PConnect(c *ClientConn, conn *proto.P2PConnectPayload) {
-	cm.mutex.RLock()
-	targetClient, ok := cm.clients[conn.SourceClientID]
-	cm.mutex.RUnlock()
-
-	if !ok {
-		cm.logger.Printf("[WARN] P2P connect: source client %s not found", conn.SourceClientID)
-		return
-	}
-
-	// 验证令牌
-	if conn.Token != c.P2PToken || conn.Token != targetClient.P2PToken {
-		cm.logger.Printf("[WARN] P2P connect: invalid token from client %s", c.ClientID)
-		ack := proto.NewP2PConnectAckMessage(false, conn.SourceClientID, conn.SourceVirtualIP, "invalid token")
-		c.Send(ack)
-		return
-	}
-
-	// 记录P2P连接建立
-	c.P2PPeersMutex.Lock()
-	c.P2PPeers[conn.SourceClientID] = true
-	c.P2PPeersMutex.Unlock()
-
-	targetClient.P2PPeersMutex.Lock()
-	targetClient.P2PPeers[c.ClientID] = true
-	targetClient.P2PPeersMutex.Unlock()
-
-	cm.logger.Printf("[INFO] P2P connection established between %s and %s (direct: %v)",
-		c.ClientID, conn.SourceClientID, conn.IsDirect)
-
-	// 发送确认
-	ack := proto.NewP2PConnectAckMessage(true, conn.SourceClientID, conn.SourceVirtualIP, "P2P connection established")
-	c.Send(ack)
-
-	// 通知对端
-	ack2 := proto.NewP2PConnectAckMessage(true, c.ClientID, c.VirtualIP, "P2P connection established")
-	targetClient.Send(ack2)
-}
-
-// NotifyP2PModeSwitch notifies clients to switch forwarding mode.
-func (cm *ClientManager) NotifyP2PModeSwitch(clientID1, clientID2, mode, reason string) {
-	cm.mutex.RLock()
-	client1, ok1 := cm.clients[clientID1]
-	client2, ok2 := cm.clients[clientID2]
-	cm.mutex.RUnlock()
-
-	if ok1 && ok2 {
-		switchMsg1 := proto.NewP2PModeSwitchMessage(clientID2, client2.VirtualIP, mode, reason)
-		client1.Send(switchMsg1)
-
-		switchMsg2 := proto.NewP2PModeSwitchMessage(clientID1, client1.VirtualIP, mode, reason)
-		client2.Send(switchMsg2)
-
-		cm.logger.Printf("[INFO] Notified P2P mode switch to %s and %s: mode=%s, reason=%s",
-			clientID1, clientID2, mode, reason)
-	}
 }

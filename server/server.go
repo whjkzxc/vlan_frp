@@ -11,6 +11,7 @@ import (
 
 	"github.com/vlan-frp/pkg/config"
 	"github.com/vlan-frp/pkg/ippool"
+	"github.com/vlan-frp/pkg/logfile"
 	"github.com/vlan-frp/pkg/proto"
 )
 
@@ -34,11 +35,11 @@ func NewServer(cfg *config.ServerConfig) (*Server, error) {
 	// Initialize logger
 	var logger *log.Logger
 	if cfg.LogFile != "" {
-		f, err := os.OpenFile(cfg.LogFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+		lw, err := logfile.Open(cfg.LogFile, cfg.LogRotateMB, cfg.LogRotateKeep)
 		if err != nil {
 			return nil, fmt.Errorf("open log file: %w", err)
 		}
-		logger = log.New(f, "", log.LstdFlags)
+		logger = log.New(lw, "", log.LstdFlags)
 	} else {
 		logger = log.New(os.Stdout, "", log.LstdFlags)
 	}
@@ -170,12 +171,6 @@ func (s *Server) handleUDPData(data []byte, addr *net.UDPAddr) {
 	case proto.MsgTypeData:
 		if dataPayload, ok := msg.Data.(proto.DataPayload); ok {
 			s.routeData(&dataPayload)
-		}
-
-	case proto.MsgTypeP2PPunchReg:
-		// 客户端P2P UDP端点上报：记录映射并刷新配对双方的打洞信息
-		if reg, ok := msg.Data.(proto.P2PPunchRegPayload); ok {
-			s.clientManager.HandleP2PPunchReg(reg.ClientID, addr.String(), reg.LocalPort)
 		}
 	}
 }

@@ -30,6 +30,10 @@ type ServerConfig struct {
 	DashboardPass string `yaml:"dashboard_pass" json:"dashboard_pass"`
 	// LogFile is the path to the log file (empty means stdout)
 	LogFile string `yaml:"log_file" json:"log_file"`
+	// LogRotateMB is the size threshold (MB) to rotate the log file (<=0 = default 5)
+	LogRotateMB int `yaml:"log_rotate_mb" json:"log_rotate_mb"`
+	// LogRotateKeep is how many rotated history files to keep (<=0 = default 3)
+	LogRotateKeep int `yaml:"log_rotate_keep" json:"log_rotate_keep"`
 	// ReservationsFile is the path to the name→IP reservation store (JSON).
 	// Empty disables persistence (reservations are kept in memory only).
 	ReservationsFile string `yaml:"reservations_file" json:"reservations_file"`

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log"
 	"net"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -21,8 +20,7 @@ type Connector struct {
 	clientID      string
 	virtualIP     string
 	serverAddr    string
-	serverUDPAddr string // 服务端P2P UDP上报通道地址（注册应答下发，空=不可用）
-	connected     int32  // atomic
+	connected     int32 // atomic
 	reconnectChan chan struct{}
 	readHandler   func(proto.Message)
 	readMu        sync.Mutex
@@ -69,7 +67,7 @@ func (c *Connector) Connect() error {
 	return nil
 }
 
-// Register 发送注册请求（携带本机IPv4地址列表，供对端同网段P2P直连探测）
+// Register 发送注册请求
 func (c *Connector) Register() error {
 	verifyCode := c.config.AuthCode
 	if verifyCode == "" {
@@ -79,7 +77,6 @@ func (c *Connector) Register() error {
 	reg := proto.RegisterPayload{
 		ClientName: c.config.ClientName,
 		VerifyCode: verifyCode,
-		LocalAddrs: EnumerateLocalIPv4(),
 	}
 	msg := proto.Message{Type: proto.MsgTypeRegister, Data: reg}
 
@@ -87,32 +84,9 @@ func (c *Connector) Register() error {
 		return fmt.Errorf("send register message: %w", err)
 	}
 
-	c.logger.Printf("register request sent (name=%s, requestedIP=%s, localAddrs=%v)",
-		c.config.ClientName, c.config.RequestedIP, reg.LocalAddrs)
+	c.logger.Printf("register request sent (name=%s, requestedIP=%s)",
+		c.config.ClientName, c.config.RequestedIP)
 	return nil
-}
-
-// EnumerateLocalIPv4 枚举本机全部IPv4地址（含回环，供同机/同网段P2P直连）。
-func EnumerateLocalIPv4() []string {
-	var out []string
-	ifaces, err := net.Interfaces()
-	if err != nil {
-		return nil
-	}
-	for _, ifc := range ifaces {
-		addrs, err := ifc.Addrs()
-		if err != nil {
-			continue
-		}
-		for _, a := range addrs {
-			if ipn, ok := a.(*net.IPNet); ok {
-				if ip4 := ipn.IP.To4(); ip4 != nil {
-					out = append(out, ip4.String())
-				}
-			}
-		}
-	}
-	return out
 }
 
 // HandleRegistrationResp 处理注册响应
@@ -123,6 +97,16 @@ func (c *Connector) HandleRegistrationResp() error {
 	}
 
 	if msg.Type != proto.MsgTypeRegisterAck {
+		// 服务端拒绝注册时透传其下发的错误原因（如 invalid verify code）
+		if msg.Type == proto.MsgTypeError {
+			if ep, ok := msg.Data.(proto.ErrorPayload); ok && ep.Message != "" {
+				return fmt.Errorf("服务端拒绝注册: %s", ep.Message)
+			}
+			var ep proto.ErrorPayload
+			if err := unmarshalJSON(msg.Payload, &ep); err == nil && ep.Message != "" {
+				return fmt.Errorf("服务端拒绝注册: %s", ep.Message)
+			}
+		}
 		return fmt.Errorf("expected register ack (0x%02x), got 0x%02x", proto.MsgTypeRegisterAck, msg.Type)
 	}
 
@@ -136,22 +120,13 @@ func (c *Connector) HandleRegistrationResp() error {
 		ack = ackPayload
 	}
 
-	// 服务端UDP上报通道地址（host取TCP连接主机，端口由注册应答下发）
-	serverUDP := ""
-	if ack.ServerUDPPort > 0 {
-		if host, _, err := net.SplitHostPort(c.serverAddr); err == nil {
-			serverUDP = net.JoinHostPort(host, strconv.Itoa(ack.ServerUDPPort))
-		}
-	}
-
 	c.mu.Lock()
 	c.clientID = ack.ClientID
 	c.virtualIP = ack.VirtualIP
-	c.serverUDPAddr = serverUDP
 	c.mu.Unlock()
 
-	c.logger.Printf("registered successfully: clientID=%s, virtualIP=%s, serverUDP=%s",
-		ack.ClientID, ack.VirtualIP, serverUDP)
+	c.logger.Printf("registered successfully: clientID=%s, virtualIP=%s",
+		ack.ClientID, ack.VirtualIP)
 	return nil
 }
 
@@ -392,13 +367,6 @@ func (c *Connector) GetVirtualIP() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.virtualIP
-}
-
-// GetServerUDPAddr 获取服务端P2P UDP上报通道地址（空表示服务端不支持）。
-func (c *Connector) GetServerUDPAddr() string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.serverUDPAddr
 }
 
 // GetClientID 获取客户端ID
